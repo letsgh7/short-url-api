@@ -80,6 +80,52 @@ def test_link_is_persisted_in_sqlite(client, db_path):
     assert row == ("https://example.com/", 0)
 
 
+def test_update_link_changes_target_and_keeps_stats(client, db_path):
+    code = client.post("/links", json={"url": "https://example.com/stary"}).json()["code"]
+    client.get(f"/r/{code}", follow_redirects=False)
+    query = "SELECT url, clicks, created_at FROM links WHERE code = ?"
+    with closing(sqlite3.connect(db_path)) as conn:
+        _, clicks, created_at = conn.execute(query, (code,)).fetchone()
+
+    r = client.patch(f"/links/{code}", json={"url": "https://example.com/nowy"})
+    assert r.status_code == 200
+    assert r.json() == {"code": code, "url": "https://example.com/nowy", "clicks": 1}
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        row = conn.execute(query, (code,)).fetchone()
+    assert row == ("https://example.com/nowy", clicks, created_at)
+    r = client.get(f"/r/{code}", follow_redirects=False)
+    assert r.headers["location"] == "https://example.com/nowy"
+
+
+def test_update_unknown_code_returns_404(client, db_path):
+    r = client.patch("/links/nope", json={"url": "https://example.com/"})
+    assert r.status_code == 404
+    assert r.json() == {"detail": "Nie ma takiego kodu"}
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM links").fetchone() == (0,)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"url": None}, {"url": "to nie jest url"}, {"url": "javascript:alert(1)"}],
+)
+def test_update_rejects_invalid_payload(client, body):
+    code = client.post("/links", json={"url": "https://example.com/"}).json()["code"]
+    assert client.patch(f"/links/{code}", json=body).status_code == 422
+    assert client.get(f"/links/{code}/stats").json()["url"] == "https://example.com/"
+
+
+def test_update_leaves_other_links(client, monkeypatch):
+    codes = iter(["aaaa", "bbbb"])
+    monkeypatch.setattr(main, "generate_code", lambda length: next(codes))
+    client.post("/links", json={"url": "https://example.com/1"})
+    client.post("/links", json={"url": "https://example.com/2"})
+
+    assert client.patch("/links/aaaa", json={"url": "https://example.com/3"}).status_code == 200
+    assert client.get("/links/bbbb/stats").json()["url"] == "https://example.com/2"
+
+
 def test_code_collision_is_retried(client, monkeypatch):
     codes = iter(["aaaa", "aaaa", "bbbb"])
     monkeypatch.setattr(main, "generate_code", lambda length: next(codes))

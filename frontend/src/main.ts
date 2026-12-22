@@ -140,7 +140,7 @@ refreshAll.addEventListener("click", async () => {
   const results = await Promise.allSettled(history.map((item) => getStats(item.code)));
   history = history.map((item, i): StoredLink => {
     const res = results[i];
-    return res.status === "fulfilled" ? { ...item, clicks: res.value.clicks } : item;
+    return res.status === "fulfilled" ? { ...item, url: res.value.url, clicks: res.value.clicks } : item;
   });
   persist();
 });
