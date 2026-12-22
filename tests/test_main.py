@@ -35,6 +35,44 @@ def test_click_counter(client):
     assert client.get(f"/links/{code}/stats").json()["clicks"] == 2
 
 
+def test_delete_link(client, db_path):
+    code = client.post("/links", json={"url": "https://example.com/"}).json()["code"]
+
+    r = client.delete(f"/links/{code}")
+    assert r.status_code == 204
+    assert r.content == b""
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert conn.execute("SELECT 1 FROM links WHERE code = ?", (code,)).fetchone() is None
+    assert client.get(f"/r/{code}", follow_redirects=False).status_code == 404
+    assert client.get(f"/links/{code}/stats").status_code == 404
+
+
+def test_deleting_same_code_twice_returns_404(client):
+    code = client.post("/links", json={"url": "https://example.com/"}).json()["code"]
+    assert client.delete(f"/links/{code}").status_code == 204
+
+    r = client.delete(f"/links/{code}")
+    assert r.status_code == 404
+    assert r.json() == {"detail": "Nie ma takiego kodu"}
+
+
+def test_delete_unknown_code_returns_404(client):
+    r = client.delete("/links/nope")
+    assert r.status_code == 404
+    assert r.json() == {"detail": "Nie ma takiego kodu"}
+
+
+def test_delete_leaves_other_links(client, monkeypatch):
+    codes = iter(["aaaa", "bbbb"])
+    monkeypatch.setattr(main, "generate_code", lambda length: next(codes))
+    client.post("/links", json={"url": "https://example.com/1"})
+    client.post("/links", json={"url": "https://example.com/2"})
+
+    assert client.delete("/links/aaaa").status_code == 204
+    assert client.get("/links/bbbb/stats").status_code == 200
+
+
 def test_link_is_persisted_in_sqlite(client, db_path):
     code = client.post("/links", json={"url": "https://example.com/"}).json()["code"]
     with closing(sqlite3.connect(db_path)) as conn:
